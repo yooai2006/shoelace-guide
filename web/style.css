@@ -1,0 +1,158 @@
+:root {
+  --ink: #1d1f23;
+  --paper: #f7f4ee;
+  --leather: #e4ded4;
+  --line: #c9c1b4;
+  --blue: #1f5fd0;
+  --yellow: #f6c21c;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--leather);
+}
+
+canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#notice {
+  position: absolute;
+  inset: 50% 12px auto;
+  text-align: center;
+  font-size: 16px;
+}
+
+.panel {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
+}
+
+#dots {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  list-style: none;
+}
+
+#dots li {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+#dots li.current {
+  background: var(--ink);
+  transform: scale(1.35);
+}
+
+#caption {
+  min-height: 56px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  justify-content: center;
+  font-size: clamp(16px, 4.6vw, 19px);
+  font-weight: 600;
+  word-break: keep-all;
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+.lace {
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.lace.blue {
+  background: var(--blue);
+  color: #fff;
+}
+
+.lace.yellow {
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+.key {
+  margin-right: 8px;
+  padding: 1px 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+nav {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1fr;
+  gap: 8px;
+}
+
+button {
+  min-height: 52px;
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+#next:enabled {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+button:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: #a39b8e;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+@media (max-height: 500px) {
+  main {
+    flex-direction: row;
+  }
+
+  .panel {
+    align-self: center;
+    max-width: 320px;
+  }
+}
