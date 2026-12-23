@@ -53,6 +53,17 @@ impl Viewer {
         })
     }
 
+    pub fn replace_motion(&mut self, motion_bytes: &[u8]) -> Result<(), JsValue> {
+        let motion = Motion::parse(motion_bytes).map_err(|message| JsValue::from_str(&message))?;
+        let laces = LaceMeshes::new(motion.point_count(), motion.radius());
+        self.renderer.replace_laces(&laces)?;
+        self.motion = motion;
+        self.laces = laces;
+        self.player = Player::new();
+        self.built_pose = None;
+        Ok(())
+    }
+
     pub fn resize(&mut self, css_width: f64, css_height: f64, pixel_ratio: f64) {
         let scale = pixel_ratio.min(MAX_PIXEL_RATIO);
         self.css_size = [css_width.max(1.0) as f32, css_height.max(1.0) as f32];
@@ -67,8 +78,8 @@ impl Viewer {
         self.quality.restore(level);
     }
 
-    pub fn play(&mut self, step: usize) {
-        self.player.play(step);
+    pub fn play(&mut self, step: usize, duration_ms: f64) {
+        self.player.play(step, duration_ms);
         self.quality.start_playback();
     }
 
@@ -96,7 +107,7 @@ impl Viewer {
         let level = if self.player.is_playing() { self.quality.playback_level() } else { FULL_QUALITY };
         let size = self.fit_canvas(level.resolution_scale);
         let aspect = self.css_size[0] / self.css_size[1];
-        let camera = Camera::framing(aspect, pose.0, pose.1);
+        let camera = Camera::framing(aspect, pose.0 == self.motion.step_count(), pose.1);
         let arrows = if self.player.is_playing() {
             arrow::vertices(&self.motion, pose.0, pose.1, &camera, self.css_size)
         } else {

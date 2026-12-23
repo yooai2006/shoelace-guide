@@ -6,7 +6,6 @@ const FRAMING_MARGIN: f32 = 1.03;
 const FRAMED_MIN: Vec3 = vec3(-2.3, -1.2, -0.2);
 const FRAMED_MAX: Vec3 = vec3(2.3, 3.0, 0.25);
 const KNOT_CENTER: Vec3 = vec3(0.0, 0.5, 0.0);
-const TIGHTENING_STEP: usize = 9;
 const TIGHTENING_ZOOM: f32 = 0.08;
 
 pub struct Camera {
@@ -15,7 +14,7 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn framing(aspect: f32, step: usize, progress: f32) -> Camera {
+    pub fn framing(aspect: f32, is_tightening: bool, progress: f32) -> Camera {
         let tilt = DOWNWARD_TILT_DEGREES.to_radians();
         let backward = vec3(0.0, tilt.sin(), tilt.cos());
         let right = vec3(1.0, 0.0, 0.0);
@@ -37,7 +36,7 @@ impl Camera {
             })
             .fold(0.0, f32::max);
 
-        let approach = if step == TIGHTENING_STEP { progress * progress * (3.0 - 2.0 * progress) } else { 0.0 };
+        let approach = if is_tightening {progress * progress * (3.0 - 2.0 * progress) } else { 0.0 };
         let target = center + (KNOT_CENTER - center) * approach;
         let eye = target + backward * (distance * (1.0 - TIGHTENING_ZOOM * approach));
         let projection = Mat4::perspective(VERTICAL_FOV_DEGREES.to_radians(), aspect, 0.5, 200.0);

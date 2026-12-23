@@ -24,7 +24,24 @@ struct Guide {
     points: &'static [[f32; 3]],
 }
 
-fn guides_of(step: usize) -> &'static [Guide] {
+const RIGHT_LOOP_MADE_STEP: usize = 6;
+const YELLOW_TIGHTENING_GUIDE: Guide = Guide { lace: YELLOW, points: &[[1.3, 0.95, 0.4], [2.2, 0.6, 0.4]] };
+const TIGHTENING_AFTER_RIGHT_LOOP_GUIDES: &[Guide] = &[
+    Guide { lace: BLUE, points: &[[-1.35, 2.6, 0.4], [-1.95, 1.9, 0.4], [-2.15, 0.9, 0.4]] },
+    YELLOW_TIGHTENING_GUIDE,
+];
+const TIGHTENING_AFTER_LOOP_PULLED_OUT_GUIDES: &[Guide] = &[
+    Guide { lace: BLUE, points: &[[-1.3, 0.95, 0.4], [-2.2, 0.6, 0.4]] },
+    YELLOW_TIGHTENING_GUIDE,
+];
+
+fn guides_of(step: usize, tightening_step: usize) -> &'static [Guide] {
+    if step == tightening_step {
+        return match tightening_step - 1 {
+            RIGHT_LOOP_MADE_STEP => TIGHTENING_AFTER_RIGHT_LOOP_GUIDES,
+            _ => TIGHTENING_AFTER_LOOP_PULLED_OUT_GUIDES,
+        };
+    }
     match step {
         2 => &[Guide { lace: BLUE, points: &[[1.0, 0.7, 0.3], [0.8, 2.0, 0.3], [0.8, 2.95, 0.3]] }],
         3 => &[Guide { lace: YELLOW, points: &[[-1.9, 0.9, 0.3], [-1.4, 2.3, 0.3], [0.0, 3.0, 0.3], [1.7, 2.95, 0.3]] }],
@@ -33,10 +50,6 @@ fn guides_of(step: usize) -> &'static [Guide] {
         6 => &[Guide { lace: YELLOW, points: &[[0.6, 0.82, 0.3], [2.2, 0.82, 0.3]] }],
         7 => &[Guide { lace: BLUE, points: &[[-1.1, 2.9, 0.3], [-1.8, 2.0, 0.3], [-1.35, 1.1, 0.3], [-0.4, 1.0, 0.3]] }],
         8 => &[Guide { lace: BLUE, points: &[[-0.3, 1.0, 0.5], [-2.2, 0.98, 0.5]] }],
-        9 => &[
-            Guide { lace: BLUE, points: &[[-1.3, 0.95, 0.4], [-2.2, 0.6, 0.4]] },
-            Guide { lace: YELLOW, points: &[[1.3, 0.95, 0.4], [2.2, 0.6, 0.4]] },
-        ],
         _ => &[],
     }
 }
@@ -86,7 +99,7 @@ pub fn vertices(motion: &Motion, step: usize, progress: f32, camera: &Camera, cs
         }
     }
     let eased = progress * progress * (3.0 - 2.0 * progress);
-    for guide in guides_of(step) {
+    for guide in guides_of(step, motion.step_count()) {
         let (center, tangent) = along_smooth_path(guide.points, eased);
         screen.push_arrow_between(&mut vertices, guide.lace, center, center, center + tangent * PATH_DIRECTION_STEP, 0.0);
     }

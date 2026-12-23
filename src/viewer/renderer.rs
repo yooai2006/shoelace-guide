@@ -99,6 +99,35 @@ struct LaceBuffer {
     staging: Float32Array,
 }
 
+struct LaceGeometry {
+    buffers: [LaceBuffer; 2],
+    full_index_count: i32,
+    coarse_index_count: i32,
+    eyelets: Mesh,
+    radius: f32,
+}
+
+impl LaceGeometry {
+    fn new(gl: &Gl, meshes: &LaceMeshes) -> Result<LaceGeometry, JsValue> {
+        let lace_buffer = |vertex_floats: usize| -> Result<LaceBuffer, JsValue> {
+            Ok(LaceBuffer {
+                mesh: Mesh::new(gl, &LACE_ATTRIBUTES, &meshes.indices)?,
+                staging: Float32Array::new_with_length(vertex_floats as u32),
+            })
+        };
+        Ok(LaceGeometry {
+            buffers: [
+                lace_buffer(meshes.vertices[0].capacity())?,
+                lace_buffer(meshes.vertices[1].capacity())?,
+            ],
+            full_index_count: meshes.full_index_count as i32,
+            coarse_index_count: (meshes.indices.len() - meshes.full_index_count) as i32,
+            eyelets: static_mesh(gl, &scenery::eyelets(meshes.radius))?,
+            radius: meshes.radius,
+        })
+    }
+}
+
 struct ArrowBuffer {
     program: Program,
     layout: WebGlVertexArrayObject,
@@ -113,14 +142,10 @@ pub struct Renderer {
     outline_view_projection: Option<WebGlUniformLocation>,
     outline_color: Option<WebGlUniformLocation>,
     outline_lace_radius: Option<WebGlUniformLocation>,
-    lace_radius: f32,
     surface_program: SurfaceProgram,
     eyelet_program: SurfaceProgram,
-    laces: [LaceBuffer; 2],
-    lace_full_index_count: i32,
-    lace_coarse_index_count: i32,
+    laces: LaceGeometry,
     surface: Mesh,
-    eyelets: Mesh,
     arrows: ArrowBuffer,
     multisample_target: MultisampleTarget,
 }
@@ -152,18 +177,8 @@ impl Renderer {
         let outline_program =
             Program::link(&gl, include_str!("shaders/outline.vert"), include_str!("shaders/flat.frag"))?;
 
-        let lace_buffer = |vertex_floats: usize| -> Result<LaceBuffer, JsValue> {
-            Ok(LaceBuffer {
-                mesh: Mesh::new(&gl, &LACE_ATTRIBUTES, &meshes.indices)?,
-                staging: Float32Array::new_with_length(vertex_floats as u32),
-            })
-        };
-        let laces = [
-            lace_buffer(meshes.vertices[0].capacity())?,
-            lace_buffer(meshes.vertices[1].capacity())?,
-        ];
+        let laces = LaceGeometry::new(&gl, meshes)?;
         let surface = static_mesh(&gl, &scenery::surface())?;
-        let eyelets = static_mesh(&gl, &scenery::eyelets(meshes.radius))?;
         let arrows = arrow_buffer(&gl)?;
         let multisample_target = MultisampleTarget::new(&gl)?;
 
@@ -172,24 +187,25 @@ impl Renderer {
             outline_view_projection: outline_program.uniform(&gl, "viewProjection"),
             outline_color: outline_program.uniform(&gl, "flatColor"),
             outline_lace_radius: outline_program.uniform(&gl, "laceRadius"),
-            lace_radius: meshes.radius,
             gl,
             lace_program,
             outline_program,
             surface_program,
             eyelet_program,
             laces,
-            lace_full_index_count: meshes.full_index_count as i32,
-            lace_coarse_index_count: (meshes.indices.len() - meshes.full_index_count) as i32,
             surface,
-            eyelets,
             arrows,
             multisample_target,
         })
     }
 
+    pub fn replace_laces(&mut self, meshes: &LaceMeshes) -> Result<(), JsValue> {
+        self.laces = LaceGeometry::new(&self.gl, meshes)?;
+        Ok(())
+    }
+
     pub fn upload_laces(&mut self, meshes: &LaceMeshes) {
-        for (buffer, vertices) in self.laces.iter().zip(&meshes.vertices) {
+        for (buffer, vertices) in self.laces.buffers.iter().zip(&meshes.vertices) {
             buffer.staging.copy_from(vertices);
             buffer.mesh.upload(&self.gl, &buffer.staging, Gl::DYNAMIC_DRAW);
         }
@@ -209,13 +225,14 @@ impl Renderer {
         gl.viewport(0, 0, size[0], size[1]);
         gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
 
+        let laces = &self.laces;
         let (first_index, index_count) = if level.coarse_rings {
-            (self.lace_full_index_count, self.lace_coarse_index_count)
+            (laces.full_index_count, laces.coarse_index_count)
         } else {
-            (0, self.lace_full_index_count)
+            (0, laces.full_index_count)
         };
-        self.lace_program.activate(gl, camera, self.lace_radius);
-        for (buffer, color) in self.laces.iter().zip(&LACE_COLORS) {
+        self.lace_program.activate(gl, camera, laces.radius);
+        for (buffer, color) in laces.buffers.iter().zip(&LACE_COLORS) {
             gl.uniform3fv_with_f32_array(self.lace_color.as_ref(), color);
             buffer.mesh.draw_range(gl, first_index, index_count);
         }
@@ -227,17 +244,17 @@ impl Renderer {
             false,
             &camera.view_projection.0,
         );
-        gl.uniform1f(self.outline_lace_radius.as_ref(), self.lace_radius);
-        for (buffer, color) in self.laces.iter().zip(&LACE_COLORS) {
+        gl.uniform1f(self.outline_lace_radius.as_ref(), laces.radius);
+        for (buffer, color) in laces.buffers.iter().zip(&LACE_COLORS) {
             let edge = color.map(|channel| channel.powf(1.0 / 2.2) * 0.3);
             gl.uniform3fv_with_f32_array(self.outline_color.as_ref(), &edge);
             buffer.mesh.draw_range(gl, first_index, index_count);
         }
         gl.cull_face(Gl::BACK);
 
-        self.eyelet_program.activate(gl, camera, self.lace_radius);
-        self.eyelets.draw(gl);
-        self.surface_program.activate(gl, camera, self.lace_radius);
+        self.eyelet_program.activate(gl, camera, laces.radius);
+        laces.eyelets.draw(gl);
+        self.surface_program.activate(gl, camera, laces.radius);
         self.surface.draw(gl);
 
         if !arrow_vertices.is_empty() {

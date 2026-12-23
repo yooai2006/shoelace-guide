@@ -1,7 +1,6 @@
 use berluti::motion::Motion;
 use std::sync::OnceLock;
 
-const STEPS: usize = 9;
 const SAMPLES: usize = 300;
 const ALLOWED_OVERLAP_RATIO: f32 = 0.05;
 const BEND_ARC_IN_DIAMETERS: f32 = 2.3;
@@ -9,9 +8,18 @@ const BEND_ARC_IN_DIAMETERS: f32 = 2.3;
 type Point = [f32; 3];
 type Laces = [Vec<Point>; 2];
 
-fn motion() -> &'static Motion {
+fn berluti() -> &'static Motion {
     static MOTION: OnceLock<Motion> = OnceLock::new();
-    MOTION.get_or_init(|| Motion::parse(include_bytes!("../assets/motion.bin")).unwrap())
+    MOTION.get_or_init(|| Motion::parse(include_bytes!("../assets/berluti.bin")).unwrap())
+}
+
+fn standard() -> &'static Motion {
+    static MOTION: OnceLock<Motion> = OnceLock::new();
+    MOTION.get_or_init(|| Motion::parse(include_bytes!("../assets/standard.bin")).unwrap())
+}
+
+fn knots() -> [(&'static str, &'static Motion); 2] {
+    [("standard", standard()), ("berluti", berluti())]
 }
 
 fn sub(a: Point, b: Point) -> Point {
@@ -120,7 +128,13 @@ fn front_crossings(laces: &Laces) -> [String; 2] {
 }
 
 #[test]
-fn crossings_match_reference_for_steps_one_to_eight() {
+fn each_knot_has_its_own_step_count() {
+    assert_eq!(standard().step_count(), 7);
+    assert_eq!(berluti().step_count(), 9);
+}
+
+#[test]
+fn crossings_match_reference_before_tightening() {
     let expected = [
         ["Oy Uy Oy", "Ub Ob Ub"],
         ["Oy Uy Oy", "Ub Ob Ub"],
@@ -135,18 +149,22 @@ fn crossings_match_reference_for_steps_one_to_eight() {
         ],
     ];
     for (index, codes) in expected.iter().enumerate() {
-        assert_eq!(front_crossings(&motion().sample(index + 1, 1.0)), *codes, "step {}", index + 1);
+        for (name, motion) in knots() {
+            if index + 1 < motion.step_count() {
+                assert_eq!(front_crossings(&motion.sample(index + 1, 1.0)), *codes, "{name} step {}", index + 1);
+            }
+        }
     }
 }
 
-fn assert_no_overlap(steps: std::ops::RangeInclusive<usize>) {
-    let diameter = 2.0 * motion().radius();
+fn assert_no_overlap(motion: &Motion, steps: std::ops::RangeInclusive<usize>) {
+    let diameter = 2.0 * motion.radius();
     let mut failures = vec![];
     for step in steps {
         let mut closest = f32::MAX;
         for sample in 0..=SAMPLES {
             let t = sample as f32 / SAMPLES as f32;
-            let (gap, place) = closest_approach(&motion().sample(step, t), diameter);
+            let (gap, place) = closest_approach(&motion.sample(step, t), diameter);
             closest = closest.min(gap);
             if gap < diameter * (1.0 - ALLOWED_OVERLAP_RATIO) {
                 failures.push(format!("step {step} t {t:.3} gap {:.3}d {place}", gap / diameter));
@@ -159,25 +177,39 @@ fn assert_no_overlap(steps: std::ops::RangeInclusive<usize>) {
 
 #[test]
 fn laces_never_overlap_in_steps_one_to_three() {
-    assert_no_overlap(1..=3);
+    assert_no_overlap(berluti(), 1..=3);
 }
 #[test]
 fn laces_never_overlap_in_steps_four_to_six() {
-    assert_no_overlap(4..=6);
+    assert_no_overlap(berluti(), 4..=6);
 }
 #[test]
 fn laces_never_overlap_in_steps_seven_to_nine() {
-    assert_no_overlap(7..=9);
+    assert_no_overlap(berluti(), 7..=9);
+}
+#[test]
+fn laces_never_overlap_in_standard_steps_one_to_four() {
+    assert_no_overlap(standard(), 1..=4);
+}
+#[test]
+fn laces_never_overlap_in_standard_steps_five_to_seven() {
+    assert_no_overlap(standard(), 5..=7);
 }
 
 #[test]
 fn laces_never_jump_through_each_other() {
-    let radius = motion().radius();
+    for (_, motion) in knots() {
+        assert_no_jump(motion);
+    }
+}
+
+fn assert_no_jump(motion: &Motion) {
+    let radius = motion.radius();
     let samples = 1200;
-    for step in 2..=STEPS {
-        let mut previous = motion().sample(step, 0.0);
+    for step in 2..=motion.step_count() {
+        let mut previous = motion.sample(step, 0.0);
         for sample in 1..=samples {
-            let current = motion().sample(step, sample as f32 / samples as f32);
+            let current = motion.sample(step, sample as f32 / samples as f32);
             for lace in 0..2 {
                 for (before, after) in previous[lace].iter().zip(&current[lace]) {
                     if on_screen(*before) && on_screen(*after) {
@@ -193,9 +225,15 @@ fn laces_never_jump_through_each_other() {
 
 #[test]
 fn every_step_starts_where_the_previous_step_ended() {
-    for step in 2..=STEPS {
-        let end = motion().sample(step - 1, 1.0);
-        let start = motion().sample(step, 0.0);
+    for (_, motion) in knots() {
+        assert_continuous(motion);
+    }
+}
+
+fn assert_continuous(motion: &Motion) {
+    for step in 2..=motion.step_count() {
+        let end = motion.sample(step - 1, 1.0);
+        let start = motion.sample(step, 0.0);
         for lace in 0..2 {
             for (a, b) in end[lace].iter().zip(&start[lace]) {
                 if on_screen(*a) {
@@ -206,9 +244,8 @@ fn every_step_starts_where_the_previous_step_ended() {
     }
 }
 
-#[test]
-fn final_knot_is_compact_with_one_loop_on_each_side() {
-    let [blue, yellow] = motion().sample(9, 1.0);
+fn assert_compact_bow(motion: &Motion) {
+    let [blue, yellow] = motion.sample(motion.step_count(), 1.0);
     let left = blue.iter().filter(|p| p[1] > 0.0).map(|p| p[0]).fold(f32::MAX, f32::min);
     let right = yellow.iter().filter(|p| p[1] > 0.0).map(|p| p[0]).fold(f32::MIN, f32::max);
     let top = blue.iter().chain(&yellow).map(|p| p[1]).fold(f32::MIN, f32::max);
@@ -218,8 +255,14 @@ fn final_knot_is_compact_with_one_loop_on_each_side() {
 }
 
 #[test]
+fn final_knots_are_compact_with_one_loop_on_each_side() {
+    assert_compact_bow(standard());
+    assert_compact_bow(berluti());
+}
+
+#[test]
 fn damaged_motion_files_are_rejected() {
-    let bytes = include_bytes!("../assets/motion.bin");
+    let bytes = include_bytes!("../assets/standard.bin");
     assert!(Motion::parse(&[]).is_err());
     assert!(Motion::parse(&bytes[..bytes.len() - 2]).is_err());
     let mut wrong_magic = bytes.to_vec();

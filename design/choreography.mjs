@@ -112,3 +112,8 @@ export const morphs = [
   [pose(blueOpenLoop, rightLoop), pose(foldedOverTop, rightLoop), pose(fedIntoHoleWhole, rightLoop)],
   [pose(fedIntoHole, rightLoop), pose(risingInHole, rightLoop), pose(overRiser, rightLoop), pose(leftLoop, rightLoop)],
 ];
+
+export const knots = {
+  standard: { morphCount: 5, loopSofteningPasses: 60 },
+  berluti: { morphCount: 7, loopSofteningPasses: 0 },
+};

@@ -27,6 +27,29 @@ main {
   height: 100dvh;
 }
 
+#knots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
+}
+
+#knots button {
+  min-height: 44px;
+  border-color: var(--line);
+  color: #6b655c;
+  font-size: 15px;
+}
+
+#knots button[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--leather);
+  color: var(--ink);
+}
+
 .stage {
   position: relative;
   flex: 1;
@@ -148,11 +171,16 @@ button:focus-visible {
 
 @media (max-height: 500px) {
   main {
-    flex-direction: row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  #knots {
+    grid-column: 1 / -1;
   }
 
   .panel {
     align-self: center;
-    max-width: 320px;
   }
 }

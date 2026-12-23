@@ -41,9 +41,19 @@ fn compile(gl: &Gl, kind: u32, source: &str) -> Result<WebGlShader, JsValue> {
 }
 
 pub struct Mesh {
+    gl: Gl,
     layout: WebGlVertexArrayObject,
     vertex_buffer: WebGlBuffer,
+    index_buffer: WebGlBuffer,
     index_count: i32,
+}
+
+impl Drop for Mesh {
+    fn drop(&mut self) {
+        self.gl.delete_vertex_array(Some(&self.layout));
+        self.gl.delete_buffer(Some(&self.vertex_buffer));
+        self.gl.delete_buffer(Some(&self.index_buffer));
+    }
 }
 
 impl Mesh {
@@ -61,7 +71,7 @@ impl Mesh {
             Gl::STATIC_DRAW,
         );
         gl.bind_vertex_array(None);
-        Ok(Mesh { layout, vertex_buffer, index_count: indices.len() as i32 })
+        Ok(Mesh { gl: gl.clone(), layout, vertex_buffer, index_buffer, index_count: indices.len() as i32 })
     }
 
     pub fn upload(&self, gl: &Gl, vertices: &Float32Array, usage: u32) {

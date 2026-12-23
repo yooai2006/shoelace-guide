@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { LACE_LENGTH, NODES, RADIUS, firstPose, morphs } from "./choreography.mjs";
+import { LACE_LENGTH, NODES, RADIUS, firstPose, knots, morphs } from "./choreography.mjs";
 
 const FRAMES = 121;
 const SECTION_SAMPLES = 90;
@@ -9,6 +9,7 @@ const SPLINE_SAMPLES = 24;
 const QUANTIZATION = 1600;
 const CLEARANCE = 2 * RADIUS * 1.03;
 const NEIGHBOUR_ARC = 0.34;
+const LOOP_SOFTENING_REACH = 16;
 const TIGHTEN_ITERATIONS = 3000;
 const RELAX_PASSES = 60;
 const HEAD_NODES = 220;
@@ -207,7 +208,17 @@ const redistribute = (lace, pinned) => {
   return result;
 };
 
-const tightenStep = (start) => {
+const softenLoop = (head, apex, passes) => {
+  const softened = head.map((point) => [...point]);
+  for (let pass = 0; pass < passes; pass++) {
+    const previous = softened.map((point) => [...point]);
+    for (let i = apex - LOOP_SOFTENING_REACH; i <= apex + LOOP_SOFTENING_REACH; i++)
+      softened[i] = mix(previous[i], mix(previous[i - 1], previous[i + 1], 0.5), 0.5);
+  }
+  return softened;
+};
+
+const tightenStep = (start, loopSofteningPasses) => {
   const outline = start.map((lace, index) => {
     const side = index ? 1 : -1;
     const tailStart = lace.findIndex((point, i) => i > 60 && point[1] < -2.4);
@@ -219,12 +230,18 @@ const tightenStep = (start) => {
     { apex: [-1.85, 0.3, 0.15], opening: 0.3 },
     { apex: [1.85, 0.3, 0], opening: 0.3 },
   ];
-  const capture = () =>
-    outline.map(({ head, rest }) => resample([...head, ...rest, [rest.at(-1)[0], -30, rest.at(-1)[2]]], NODES, LACE_LENGTH));
+  const capture = (pull) =>
+    outline.map(({ head, apex, rest }) =>
+      resample(
+        [...softenLoop(head, apex, Math.round(loopSofteningPasses * pull)), ...rest, [rest.at(-1)[0], -30, rest.at(-1)[2]]],
+        NODES,
+        LACE_LENGTH,
+      ),
+    );
   const captureAt = Array.from({ length: FRAMES }, (_, frame) =>
     Math.round((frame / (FRAMES - 1)) ** 2.2 * TIGHTEN_ITERATIONS),
   );
-  const history = new Map([[0, capture()]]);
+  const history = new Map([[0, capture(0)]]);
   const half = 6;
   const initial = outline.map(({ head, apex }) => head.slice(apex - half, apex + half + 1).map((p) => [...p]));
   const movable = outline.flatMap(({ head, apex }) =>
@@ -256,7 +273,7 @@ const tightenStep = (start) => {
     const heads = outline.map(({ head }) => head);
     if (iteration % PAIR_REFRESH === 1) pairs = nearbyPairs(heads);
     for (let pass = 0; pass < 6; pass++) separate(heads, movable, pairs);
-    if (captureAt.includes(iteration)) history.set(iteration, capture());
+    if (captureAt.includes(iteration)) history.set(iteration, capture(pull));
   }
   return captureAt.map((iteration, frame) => {
     const laces = history.get(iteration).map((lace) => lace.map((point) => [...point]));
@@ -266,21 +283,26 @@ const tightenStep = (start) => {
   });
 };
 
-const bakeInWorker = (step) =>
+const bakeInWorker = (task) =>
   new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { step } });
+    const worker = new Worker(new URL(import.meta.url), { workerData: task });
     worker.once("message", resolve);
     worker.once("error", reject);
   });
 
-const bake = async () => {
+const bakeSharedSteps = async () => {
   const steps = [];
   const waiting = [7, 2, 6, 3, 5, 4, 1, 0];
   const runNext = async () => {
-    for (let step = waiting.shift(); step !== undefined; step = waiting.shift()) steps[step] = await bakeInWorker(step);
+    for (let step = waiting.shift(); step !== undefined; step = waiting.shift()) steps[step] = await bakeInWorker({ step });
   };
   await Promise.all([runNext(), runNext(), runNext()]);
-  steps.push(tightenStep(steps.at(-1).at(-1)));
+  return steps;
+};
+
+const finishKnot = async (sharedSteps, { morphCount, loopSofteningPasses }) => {
+  const steps = sharedSteps.slice(0, morphCount + 1).map((frames) => [...frames]);
+  steps.push(await bakeInWorker({ tightenFrom: steps.at(-1).at(-1), loopSofteningPasses }));
   for (let step = 1; step < steps.length; step++) steps[step][0] = steps[step - 1].at(-1);
   return steps;
 };
@@ -297,5 +319,19 @@ const write = (steps, path) => {
   writeFileSync(path, Buffer.concat([header, Buffer.from(values.buffer)]));
 };
 
-if (isMainThread) write(await bake(), process.argv[2] ?? fileURLToPath(new URL("../assets/motion.bin", import.meta.url)));
-else parentPort.postMessage(workerData.step === 0 ? feedLaces() : morphStep(morphs[workerData.step - 1]));
+const bakeAll = async () => {
+  const sharedSteps = await bakeSharedSteps();
+  await Promise.all(
+    Object.entries(knots).map(async ([name, knot]) =>
+      write(await finishKnot(sharedSteps, knot), fileURLToPath(new URL(`../assets/${name}.bin`, import.meta.url))),
+    ),
+  );
+};
+
+const runTask = ({ step, tightenFrom, loopSofteningPasses }) => {
+  if (tightenFrom) return tightenStep(tightenFrom, loopSofteningPasses);
+  return step === 0 ? feedLaces() : morphStep(morphs[step - 1]);
+};
+
+if (isMainThread) await bakeAll();
+else parentPort.postMessage(runTask(workerData));
