@@ -7,17 +7,26 @@ use web_sys::{
 
 use super::arrow::FLOATS_PER_ARROW_VERTEX;
 use super::camera::Camera;
+use super::cloth::ClothMeshes;
+use super::collar;
 use super::gl::{set_float_attributes, Mesh, Program};
 use super::math::{vec3, Vec3};
 use super::quality::Level;
+use super::scene::Scene;
 use super::scenery::{self, SceneryMesh};
 use super::tube::LaceMeshes;
 
 const LIGHT_DIRECTION: Vec3 = vec3(-0.38, 0.5, 0.78);
 const MULTISAMPLES: i32 = 4;
 const LACE_COLORS: [[f32; 3]; 2] = [[0.022, 0.17, 0.72], [0.93, 0.48, 0.006]];
+const CLOTH_COLORS: [[f32; 3]; 2] = [[0.012, 0.085, 0.4], [0.9, 0.5, 0.01]];
+const STRIPE_COLORS: [[f32; 3]; 2] = [[0.36, 0.62, 0.86], [0.98, 0.74, 0.2]];
+const STRIPE_STRENGTHS: [f32; 2] = [0.9, 0.55];
+const CLOTH_OUTLINE_SIZE_IN_THICKNESSES: f32 = 1.5;
 const LACE_ATTRIBUTES: [i32; 4] = [3, 3, 3, 4];
+const CLOTH_ATTRIBUTES: [i32; 5] = [3, 3, 3, 4, 2];
 const SCENERY_ATTRIBUTES: [i32; 2] = [3, 3];
+const COLLAR_ATTRIBUTES: [i32; 3] = [3, 3, 1];
 
 macro_rules! fragment_with_lighting {
     ($file:literal) => {
@@ -94,36 +103,81 @@ impl SurfaceProgram {
     }
 }
 
-struct LaceBuffer {
+struct StrandBuffer {
     mesh: Mesh,
     staging: Float32Array,
 }
 
-struct LaceGeometry {
-    buffers: [LaceBuffer; 2],
+struct StrandGeometry {
+    buffers: [StrandBuffer; 2],
     full_index_count: i32,
     coarse_index_count: i32,
-    eyelets: Mesh,
-    radius: f32,
 }
 
-impl LaceGeometry {
-    fn new(gl: &Gl, meshes: &LaceMeshes) -> Result<LaceGeometry, JsValue> {
-        let lace_buffer = |vertex_floats: usize| -> Result<LaceBuffer, JsValue> {
-            Ok(LaceBuffer {
-                mesh: Mesh::new(gl, &LACE_ATTRIBUTES, &meshes.indices)?,
-                staging: Float32Array::new_with_length(vertex_floats as u32),
+impl StrandGeometry {
+    fn new(
+        gl: &Gl,
+        attributes: &[i32],
+        indices: &[u32],
+        full_index_count: usize,
+        vertex_floats: [usize; 2],
+    ) -> Result<StrandGeometry, JsValue> {
+        let buffer = |floats: usize| -> Result<StrandBuffer, JsValue> {
+            Ok(StrandBuffer {
+                mesh: Mesh::new(gl, attributes, indices)?,
+                staging: Float32Array::new_with_length(floats as u32),
             })
         };
-        Ok(LaceGeometry {
-            buffers: [
-                lace_buffer(meshes.vertices[0].capacity())?,
-                lace_buffer(meshes.vertices[1].capacity())?,
-            ],
-            full_index_count: meshes.full_index_count as i32,
-            coarse_index_count: (meshes.indices.len() - meshes.full_index_count) as i32,
+        Ok(StrandGeometry {
+            buffers: [buffer(vertex_floats[0])?, buffer(vertex_floats[1])?],
+            full_index_count: full_index_count as i32,
+            coarse_index_count: (indices.len() - full_index_count) as i32,
+        })
+    }
+
+    fn upload(&self, gl: &Gl, vertices: &[Vec<f32>; 2]) {
+        for (buffer, vertices) in self.buffers.iter().zip(vertices) {
+            buffer.staging.copy_from(vertices);
+            buffer.mesh.upload(gl, &buffer.staging, Gl::DYNAMIC_DRAW);
+        }
+    }
+
+    fn index_range(&self, coarse: bool) -> (i32, i32) {
+        if coarse {
+            (self.full_index_count, self.coarse_index_count)
+        } else {
+            (0, self.full_index_count)
+        }
+    }
+}
+
+enum Geometry {
+    Laces { strands: StrandGeometry, eyelets: Mesh, radius: f32 },
+    Tie { strands: StrandGeometry, thickness: f32 },
+}
+
+impl Geometry {
+    fn new(gl: &Gl, scene: &Scene) -> Result<Geometry, JsValue> {
+        match scene {
+            Scene::Laces { meshes, .. } => Geometry::laces(gl, meshes),
+            Scene::Tie { motion, meshes } => Geometry::tie(gl, meshes, motion.thickness()),
+        }
+    }
+
+    fn laces(gl: &Gl, meshes: &LaceMeshes) -> Result<Geometry, JsValue> {
+        let floats = [meshes.vertices[0].capacity(), meshes.vertices[1].capacity()];
+        Ok(Geometry::Laces {
+            strands: StrandGeometry::new(gl, &LACE_ATTRIBUTES, &meshes.indices, meshes.full_index_count, floats)?,
             eyelets: static_mesh(gl, &scenery::eyelets(meshes.radius))?,
             radius: meshes.radius,
+        })
+    }
+
+    fn tie(gl: &Gl, meshes: &ClothMeshes, thickness: f32) -> Result<Geometry, JsValue> {
+        let floats = [meshes.vertices[0].capacity(), meshes.vertices[1].capacity()];
+        Ok(Geometry::Tie {
+            strands: StrandGeometry::new(gl, &CLOTH_ATTRIBUTES, &meshes.indices, meshes.full_index_count, floats)?,
+            thickness,
         })
     }
 }
@@ -134,24 +188,56 @@ struct ArrowBuffer {
     vertices: WebGlBuffer,
 }
 
+struct OutlineProgram {
+    program: Program,
+    view_projection: Option<WebGlUniformLocation>,
+    color: Option<WebGlUniformLocation>,
+    size: Option<WebGlUniformLocation>,
+}
+
+impl OutlineProgram {
+    fn draw(&self, gl: &Gl, camera: &Camera, strands: &StrandGeometry, coarse: bool, size: f32, colors: &[[f32; 3]; 2]) {
+        gl.cull_face(Gl::FRONT);
+        self.program.activate(gl);
+        gl.uniform_matrix4fv_with_f32_array(self.view_projection.as_ref(), false, &camera.view_projection.0);
+        gl.uniform1f(self.size.as_ref(), size);
+        let (first_index, index_count) = strands.index_range(coarse);
+        for (buffer, color) in strands.buffers.iter().zip(colors) {
+            let edge = color.map(|channel| channel.powf(1.0 / 2.2) * 0.3);
+            gl.uniform3fv_with_f32_array(self.color.as_ref(), &edge);
+            buffer.mesh.draw_range(gl, first_index, index_count);
+        }
+        gl.cull_face(Gl::BACK);
+    }
+}
+
+struct ClothProgram {
+    surface: SurfaceProgram,
+    color: Option<WebGlUniformLocation>,
+    stripe_color: Option<WebGlUniformLocation>,
+    stripe_strength: Option<WebGlUniformLocation>,
+}
+
 pub struct Renderer {
     gl: Gl,
     lace_program: SurfaceProgram,
     lace_color: Option<WebGlUniformLocation>,
-    outline_program: Program,
-    outline_view_projection: Option<WebGlUniformLocation>,
-    outline_color: Option<WebGlUniformLocation>,
-    outline_lace_radius: Option<WebGlUniformLocation>,
-    surface_program: SurfaceProgram,
+    cloth_program: ClothProgram,
+    outline_program: OutlineProgram,
+    leather_program: SurfaceProgram,
     eyelet_program: SurfaceProgram,
-    laces: LaceGeometry,
-    surface: Mesh,
+    shirt_program: SurfaceProgram,
+    collar_program: SurfaceProgram,
+    geometry: Geometry,
+    leather: Mesh,
+    shirt: Mesh,
+    collar: Mesh,
     arrows: ArrowBuffer,
     multisample_target: MultisampleTarget,
 }
 
 impl Renderer {
-    pub fn new(canvas: &HtmlCanvasElement, meshes: &LaceMeshes) -> Result<Renderer, JsValue> {
+    pub fn new(canvas: &HtmlCanvasElement, scene: &Scene) -> Result<Renderer, JsValue> {
         let attributes = WebGlContextAttributes::new();
         attributes.set_antialias(false);
         let gl: Gl = canvas
@@ -164,7 +250,12 @@ impl Renderer {
             include_str!("shaders/lace.vert"),
             fragment_with_lighting!("shaders/lace.frag"),
         )?;
-        let surface_program = SurfaceProgram::link(
+        let cloth_surface = SurfaceProgram::link(
+            &gl,
+            include_str!("shaders/cloth.vert"),
+            fragment_with_lighting!("shaders/cloth.frag"),
+        )?;
+        let leather_program = SurfaceProgram::link(
             &gl,
             include_str!("shaders/scenery.vert"),
             fragment_with_lighting!("shaders/surface.frag"),
@@ -174,40 +265,62 @@ impl Renderer {
             include_str!("shaders/scenery.vert"),
             fragment_with_lighting!("shaders/eyelet.frag"),
         )?;
-        let outline_program =
+        let shirt_program = SurfaceProgram::link(
+            &gl,
+            include_str!("shaders/scenery.vert"),
+            fragment_with_lighting!("shaders/shirt.frag"),
+        )?;
+        let collar_program = SurfaceProgram::link(
+            &gl,
+            include_str!("shaders/collar.vert"),
+            fragment_with_lighting!("shaders/collar.frag"),
+        )?;
+        let outline =
             Program::link(&gl, include_str!("shaders/outline.vert"), include_str!("shaders/flat.frag"))?;
 
-        let laces = LaceGeometry::new(&gl, meshes)?;
-        let surface = static_mesh(&gl, &scenery::surface())?;
-        let arrows = arrow_buffer(&gl)?;
-        let multisample_target = MultisampleTarget::new(&gl)?;
+        let collar_source = collar::collar();
+        let collar = Mesh::new(&gl, &COLLAR_ATTRIBUTES, &collar_source.indices)?;
+        collar.upload(&gl, &Float32Array::from(collar_source.vertices.as_slice()), Gl::STATIC_DRAW);
 
         Ok(Renderer {
             lace_color: lace_program.program.uniform(&gl, "laceColor"),
-            outline_view_projection: outline_program.uniform(&gl, "viewProjection"),
-            outline_color: outline_program.uniform(&gl, "flatColor"),
-            outline_lace_radius: outline_program.uniform(&gl, "laceRadius"),
-            gl,
+            cloth_program: ClothProgram {
+                color: cloth_surface.program.uniform(&gl, "clothColor"),
+                stripe_color: cloth_surface.program.uniform(&gl, "stripeColor"),
+                stripe_strength: cloth_surface.program.uniform(&gl, "stripeStrength"),
+                surface: cloth_surface,
+            },
+            outline_program: OutlineProgram {
+                view_projection: outline.uniform(&gl, "viewProjection"),
+                color: outline.uniform(&gl, "flatColor"),
+                size: outline.uniform(&gl, "laceRadius"),
+                program: outline,
+            },
+            geometry: Geometry::new(&gl, scene)?,
+            leather: static_mesh(&gl, &scenery::surface(scenery::LEATHER_DEPTH))?,
+            shirt: static_mesh(&gl, &scenery::surface(scenery::SHIRT_DEPTH))?,
+            collar,
+            arrows: arrow_buffer(&gl)?,
+            multisample_target: MultisampleTarget::new(&gl)?,
             lace_program,
-            outline_program,
-            surface_program,
+            leather_program,
             eyelet_program,
-            laces,
-            surface,
-            arrows,
-            multisample_target,
+            shirt_program,
+            collar_program,
+            gl,
         })
     }
 
-    pub fn replace_laces(&mut self, meshes: &LaceMeshes) -> Result<(), JsValue> {
-        self.laces = LaceGeometry::new(&self.gl, meshes)?;
+    pub fn replace_geometry(&mut self, scene: &Scene) -> Result<(), JsValue> {
+        self.geometry = Geometry::new(&self.gl, scene)?;
         Ok(())
     }
 
-    pub fn upload_laces(&mut self, meshes: &LaceMeshes) {
-        for (buffer, vertices) in self.laces.buffers.iter().zip(&meshes.vertices) {
-            buffer.staging.copy_from(vertices);
-            buffer.mesh.upload(&self.gl, &buffer.staging, Gl::DYNAMIC_DRAW);
+    pub fn upload(&mut self, scene: &Scene) {
+        match (&self.geometry, scene) {
+            (Geometry::Laces { strands, .. }, Scene::Laces { meshes, .. }) => strands.upload(&self.gl, &meshes.vertices),
+            (Geometry::Tie { strands, .. }, Scene::Tie { meshes, .. }) => strands.upload(&self.gl, &meshes.vertices),
+            _ => {}
         }
     }
 
@@ -225,37 +338,22 @@ impl Renderer {
         gl.viewport(0, 0, size[0], size[1]);
         gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
 
-        let laces = &self.laces;
-        let (first_index, index_count) = if level.coarse_rings {
-            (laces.full_index_count, laces.coarse_index_count)
-        } else {
-            (0, laces.full_index_count)
-        };
-        self.lace_program.activate(gl, camera, laces.radius);
-        for (buffer, color) in laces.buffers.iter().zip(&LACE_COLORS) {
-            gl.uniform3fv_with_f32_array(self.lace_color.as_ref(), color);
-            buffer.mesh.draw_range(gl, first_index, index_count);
+        match &self.geometry {
+            Geometry::Laces { strands, eyelets, radius } => {
+                self.draw_laces(camera, strands, level, *radius);
+                self.eyelet_program.activate(gl, camera, *radius);
+                eyelets.draw(gl);
+                self.leather_program.activate(gl, camera, *radius);
+                self.leather.draw(gl);
+            }
+            Geometry::Tie { strands, thickness } => {
+                self.draw_cloth(camera, strands, level, *thickness);
+                self.collar_program.activate(gl, camera, *thickness);
+                self.collar.draw(gl);
+                self.shirt_program.activate(gl, camera, *thickness);
+                self.shirt.draw(gl);
+            }
         }
-
-        gl.cull_face(Gl::FRONT);
-        self.outline_program.activate(gl);
-        gl.uniform_matrix4fv_with_f32_array(
-            self.outline_view_projection.as_ref(),
-            false,
-            &camera.view_projection.0,
-        );
-        gl.uniform1f(self.outline_lace_radius.as_ref(), laces.radius);
-        for (buffer, color) in laces.buffers.iter().zip(&LACE_COLORS) {
-            let edge = color.map(|channel| channel.powf(1.0 / 2.2) * 0.3);
-            gl.uniform3fv_with_f32_array(self.outline_color.as_ref(), &edge);
-            buffer.mesh.draw_range(gl, first_index, index_count);
-        }
-        gl.cull_face(Gl::BACK);
-
-        self.eyelet_program.activate(gl, camera, laces.radius);
-        laces.eyelets.draw(gl);
-        self.surface_program.activate(gl, camera, laces.radius);
-        self.surface.draw(gl);
 
         if !arrow_vertices.is_empty() {
             gl.disable(Gl::DEPTH_TEST);
@@ -274,6 +372,32 @@ impl Renderer {
         if level.multisampled {
             self.multisample_target.resolve_to_canvas(gl);
         }
+    }
+
+    fn draw_laces(&self, camera: &Camera, strands: &StrandGeometry, level: Level, radius: f32) {
+        let gl = &self.gl;
+        let (first_index, index_count) = strands.index_range(level.coarse_rings);
+        self.lace_program.activate(gl, camera, radius);
+        for (buffer, color) in strands.buffers.iter().zip(&LACE_COLORS) {
+            gl.uniform3fv_with_f32_array(self.lace_color.as_ref(), color);
+            buffer.mesh.draw_range(gl, first_index, index_count);
+        }
+        self.outline_program.draw(gl, camera, strands, level.coarse_rings, radius, &LACE_COLORS);
+    }
+
+    fn draw_cloth(&self, camera: &Camera, strands: &StrandGeometry, level: Level, thickness: f32) {
+        let gl = &self.gl;
+        let (first_index, index_count) = strands.index_range(level.coarse_rings);
+        let program = &self.cloth_program;
+        program.surface.activate(gl, camera, thickness);
+        for (strand, buffer) in strands.buffers.iter().enumerate() {
+            gl.uniform3fv_with_f32_array(program.color.as_ref(), &CLOTH_COLORS[strand]);
+            gl.uniform3fv_with_f32_array(program.stripe_color.as_ref(), &STRIPE_COLORS[strand]);
+            gl.uniform1f(program.stripe_strength.as_ref(), STRIPE_STRENGTHS[strand]);
+            buffer.mesh.draw_range(gl, first_index, index_count);
+        }
+        let outline_size = thickness * CLOTH_OUTLINE_SIZE_IN_THICKNESSES;
+        self.outline_program.draw(gl, camera, strands, level.coarse_rings, outline_size, &CLOTH_COLORS);
     }
 }
 

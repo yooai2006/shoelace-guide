@@ -3,7 +3,8 @@ use std::f32::consts::TAU;
 use super::math::{vec3, Vec3};
 
 pub const FLOATS_PER_SCENERY_VERTEX: usize = 6;
-const SURFACE_DEPTH: f32 = -0.52;
+pub const LEATHER_DEPTH: f32 = -0.52;
+pub const SHIRT_DEPTH: f32 = -0.55;
 const EYELET_DEPTH: f32 = -0.47;
 const EYELET_CENTERS_X: [f32; 2] = [-1.0, 1.0];
 const EYELET_RING_IN_LACE_RADII: f32 = 2.07;
@@ -28,10 +29,10 @@ impl SceneryMesh {
     }
 }
 
-pub fn surface() -> SceneryMesh {
+pub fn surface(depth: f32) -> SceneryMesh {
     let mut mesh = SceneryMesh::default();
     for [x, y] in [[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]] {
-        mesh.push_vertex(vec3(x, y, SURFACE_DEPTH), vec3(0.0, 0.0, 1.0));
+        mesh.push_vertex(vec3(x, y, depth), vec3(0.0, 0.0, 1.0));
     }
     mesh.indices = vec![0, 1, 2, 0, 2, 3];
     mesh

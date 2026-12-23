@@ -120,7 +120,7 @@ fn build_rings(points: &[[f32; 3]], radius: f32) -> Vec<Ring> {
     rings
 }
 
-fn smoothed_path(points: &[[f32; 3]]) -> Vec<Vec3> {
+pub fn smoothed_path(points: &[[f32; 3]]) -> Vec<Vec3> {
     let controls: Vec<Vec3> = points.iter().map(|&p| Vec3::from(p)).collect();
     let last = controls.len() - 1;
     let mut path = Vec::with_capacity(2 * controls.len() - 1);

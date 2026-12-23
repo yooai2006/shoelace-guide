@@ -2,6 +2,8 @@ use super::math::{vec3, Mat4, Vec3};
 
 const VERTICAL_FOV_DEGREES: f32 = 30.0;
 const DOWNWARD_TILT_DEGREES: f32 = 14.0;
+const VIEW_TILT_DEGREES: f32 = 5.0;
+const VIEW_FRONT_DEPTH: f32 = 0.4;
 const FRAMING_MARGIN: f32 = 1.03;
 const FRAMED_MIN: Vec3 = vec3(-2.3, -1.2, -0.2);
 const FRAMED_MAX: Vec3 = vec3(2.3, 3.0, 0.25);
@@ -14,6 +16,18 @@ pub struct Camera {
 }
 
 impl Camera {
+    pub fn fitting_view(aspect: f32, [center_x, center_y, half_width, half_height]: [f32; 4]) -> Camera {
+        let tilt = VIEW_TILT_DEGREES.to_radians();
+        let backward = vec3(0.0, tilt.sin(), tilt.cos());
+        let up = backward.cross(vec3(1.0, 0.0, 0.0));
+        let half_fov_tangent = (VERTICAL_FOV_DEGREES.to_radians() / 2.0).tan();
+        let flat_distance = (half_width / (half_fov_tangent * aspect)).max(half_height / half_fov_tangent);
+        let target = vec3(center_x, center_y, 0.0);
+        let eye = target + backward * (flat_distance * FRAMING_MARGIN + VIEW_FRONT_DEPTH);
+        let projection = Mat4::perspective(VERTICAL_FOV_DEGREES.to_radians(), aspect, 0.5, 200.0);
+        Camera { view_projection: projection * Mat4::look_at(eye, target, up), eye }
+    }
+
     pub fn framing(aspect: f32, is_tightening: bool, progress: f32) -> Camera {
         let tilt = DOWNWARD_TILT_DEGREES.to_radians();
         let backward = vec3(0.0, tilt.sin(), tilt.cos());

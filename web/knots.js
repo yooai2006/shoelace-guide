@@ -24,4 +24,16 @@ export const knots = {
       tighteningStep,
     ],
   },
+  "four-in-hand": {
+    name: "넥타이",
+    steps: [
+      { caption: "거울 보듯 서서 파랑을 더 길게" },
+      { caption: "파랑을 노랑 앞으로 넘겨요" },
+      { caption: "파랑을 노랑 뒤로 돌려요" },
+      { caption: "파랑을 앞으로 한 번 더 감아요" },
+      { caption: "파랑을 목 고리 뒤에서 위로", isKey: true },
+      { caption: "파랑을 앞 고리 속으로 내려요", isKey: true },
+      { caption: "노랑을 잡고 매듭을 올려요" },
+    ],
+  },
 };

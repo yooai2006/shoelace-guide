@@ -14,7 +14,8 @@ const LANDSCAPE_PHONE = { width: 844, height: 390, deviceScaleFactor: 2, mobile:
 const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm" };
 const MINIMUM_FPS = 30;
-const KNOTS = { standard: 7, berluti: 9 };
+const KNOTS = { standard: 7, berluti: 9, "four-in-hand": 7 };
+const KNOT_BUTTONS = { berluti: "벌루티", "four-in-hand": "넥타이" };
 const mode = process.argv[2] ?? "all";
 
 const server = createServer((request, response) => {
@@ -106,6 +107,19 @@ const openPage = async (viewport, features = []) => {
 const root = "document.documentElement.dataset";
 const button = (label) => `[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("${label}"))`;
 
+const captureAll = async (jobs) => {
+  const waiting = [...jobs];
+  const worker = async () => {
+    const page = await openPage(PHONE);
+    for (let job = waiting.shift(); job; job = waiting.shift()) {
+      await page.visit(job[1]);
+      await page.capture(job[0]);
+    }
+    await page.close();
+  };
+  await Promise.all([worker(), worker(), worker()]);
+};
+
 const checks = {
   async captures() {
     mkdirSync(CAPTURE_ROOT, { recursive: true });
@@ -114,23 +128,26 @@ const checks = {
       for (let step = 1; step <= steps; step++)
         for (const [label, t] of [["start", 0.02], ["middle", 0.5], ["end", 1]])
           jobs.push([`${knot}-${step}-${label}`, `?knot=${knot}&step=${step}&t=${t}`]);
-    const total = jobs.length;
-    const worker = async () => {
-      const page = await openPage(PHONE);
-      for (let job = jobs.shift(); job; job = jobs.shift()) {
-        await page.visit(job[1]);
-        await page.capture(job[0]);
-      }
-      await page.close();
-    };
-    await Promise.all([worker(), worker(), worker()]);
+    await captureAll(jobs);
     for (const [name, viewport] of [["desktop", DESKTOP], ["small", SMALL_PHONE]]) {
       const page = await openPage(viewport);
-      await page.visit("?knot=standard&step=7&t=1");
-      await page.capture(`${name}-standard-end`);
+      for (const knot of ["standard", "four-in-hand"]) {
+        await page.visit(`?knot=${knot}&step=7&t=1`);
+        await page.capture(`${name}-${knot}-end`);
+      }
       await page.close();
     }
-    console.log(`captures: ${total} phone + 2 extra`);
+    console.log(`captures: ${jobs.length} phone + 4 extra`);
+  },
+
+  async sweep() {
+    mkdirSync(CAPTURE_ROOT, { recursive: true });
+    const jobs = [];
+    for (let step = 1; step <= KNOTS["four-in-hand"]; step++)
+      for (let tenth = 1; tenth <= 9; tenth++)
+        jobs.push([`sweep-${step}-${tenth}`, `?knot=four-in-hand&step=${step}&t=${tenth / 10}`]);
+    await captureAll(jobs);
+    console.log(`sweep: ${jobs.length} captures`);
   },
 
   async controls() {
@@ -143,10 +160,10 @@ const checks = {
     await new Promise((resolve) => setTimeout(resolve, 700));
     assert.equal(await page.evaluate(`${root}.step`), "1", "must not advance by itself");
     for (const [knot, steps] of Object.entries(KNOTS)) {
-      if (knot === "berluti") {
-        await page.evaluate(`${button("벌루티")}.click()`);
-        await page.waitFor(`${root}.knot === "berluti" && ${root}.step === "1" && ${root}.state === "playing"`);
-        assert.match(await page.evaluate("location.search"), /knot=berluti/);
+      if (KNOT_BUTTONS[knot]) {
+        await page.evaluate(`${button(KNOT_BUTTONS[knot])}.click()`);
+        await page.waitFor(`${root}.knot === "${knot}" && ${root}.step === "1" && ${root}.state === "playing"`);
+        assert.ok((await page.evaluate("location.search")).includes(`knot=${knot}`));
       }
       assert.equal(await page.evaluate(`document.querySelectorAll("#dots li").length`), steps);
       assert.equal(await page.evaluate(`document.querySelectorAll('[aria-pressed="true"]').length`), 1);
@@ -160,11 +177,11 @@ const checks = {
     await page.evaluate(`${button("다시")}.click()`);
     await page.waitFor(`${root}.state === "playing"`);
     await page.evaluate(`${button("이전")}.click()`);
-    await page.waitFor(`${root}.step === "8"`);
+    await page.waitFor(`${root}.step === "6"`);
     await page.press("ArrowLeft", "ArrowLeft", 37);
-    await page.waitFor(`${root}.step === "7"`);
+    await page.waitFor(`${root}.step === "5"`);
     await page.press("ArrowRight", "ArrowRight", 39);
-    await page.waitFor(`${root}.step === "8"`);
+    await page.waitFor(`${root}.step === "6"`);
     for (const viewport of [PHONE, SMALL_PHONE, LANDSCAPE_PHONE, DESKTOP]) {
       const sized = await openPage(viewport);
       await sized.visit("?knot=berluti&step=7&t=1");
@@ -175,7 +192,7 @@ const checks = {
         lowest: Math.max(...[...document.querySelectorAll("button")].map((b) => b.getBoundingClientRect().bottom)) - innerHeight,
       })`);
       assert.ok(layout.overflowX <= 0 && layout.overflowY <= 0 && layout.lowest <= 0, JSON.stringify(layout));
-      assert.ok(layout.heights.length === 5 && layout.heights.every((height) => height >= 44), JSON.stringify(layout));
+      assert.ok(layout.heights.length === 6 && layout.heights.every((height) => height >= 44), JSON.stringify(layout));
       await sized.close();
     }
     const calm = await openPage(PHONE, [{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -193,7 +210,7 @@ const checks = {
     assert.equal(await page.evaluate(`${root}.step`), "7");
     const downloads = () => page.evaluate(`performance.getEntriesByType("resource").map((entry) => entry.name.split("/").pop()).filter((name) => name.endsWith(".bin"))`);
     assert.deepEqual(await downloads(), ["standard.bin"]);
-    const names = ["벌루티", "기본", "벌루티", "기본"];
+    const names = ["벌루티", "넥타이", "기본", "넥타이", "벌루티", "기본"];
     await page.evaluate(names.map((name) => `${button(name)}.click()`).join(";"));
     await page.waitFor(`${root}.knot === "standard" && ${root}.state === "paused" && ${root}.step === "1"`);
     await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -211,14 +228,14 @@ const checks = {
   async playing() {
     mkdirSync(CAPTURE_ROOT, { recursive: true });
     const page = await openPage(PHONE);
-    for (const [knot, step] of [["standard", 1], ["standard", 4], ["standard", 6], ["standard", 7], ["berluti", 7], ["berluti", 8], ["berluti", 9]]) {
+    for (const [knot, step] of [["standard", 1], ["standard", 4], ["standard", 6], ["standard", 7], ["berluti", 7], ["berluti", 8], ["berluti", 9], ...[1, 2, 3, 4, 5, 6, 7].map((step) => ["four-in-hand", step])]) {
       await page.visit(`?knot=${knot}&step=${step}`);
       await page.waitFor(`${root}.state === "playing"`);
       await new Promise((resolve) => setTimeout(resolve, 900));
       await page.capture(`playing-${knot}-${step}`);
     }
     await page.close();
-    console.log("playing: 7 captures");
+    console.log("playing: 14 captures");
   },
 
   async speed() {
@@ -226,7 +243,7 @@ const checks = {
     await page.visit();
     const renderer = await page.evaluate(`(() => { const gl = document.createElement("canvas").getContext("webgl2"); return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL); })()`);
     const results = [];
-    for (const [knot, step] of [["standard", 1], ["standard", 4], ["standard", 7], ["berluti", 8], ["berluti", 9]]) {
+    for (const [knot, step] of [["standard", 1], ["standard", 4], ["standard", 7], ["berluti", 8], ["berluti", 9], ["four-in-hand", 3], ["four-in-hand", 5], ["four-in-hand", 7]]) {
       await page.visit(`?knot=${knot}&step=${step}&t=1`);
       await page.evaluate(`${button("다시")}.click()`);
       await page.waitFor(`${root}.state === "playing"`);

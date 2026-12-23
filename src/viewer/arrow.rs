@@ -1,5 +1,6 @@
 use super::camera::Camera;
 use super::math::{vec3, Vec3};
+use crate::band::BandMotion;
 use crate::motion::Motion;
 
 pub const FLOATS_PER_ARROW_VERTEX: usize = 5;
@@ -79,7 +80,19 @@ impl Screen<'_> {
     }
 }
 
-pub fn vertices(motion: &Motion, step: usize, progress: f32, camera: &Camera, css_size: [f32; 2]) -> Vec<f32> {
+pub fn tie_vertices(motion: &BandMotion, step: usize, progress: f32, camera: &Camera, css_size: [f32; 2]) -> Vec<f32> {
+    let mut vertices = Vec::new();
+    if progress > HIDDEN_AFTER_PROGRESS {
+        return vertices;
+    }
+    let guide = motion.guide(step, progress);
+    let center = Vec3::from(guide.position);
+    let ahead = center + Vec3::from(guide.direction) * PATH_DIRECTION_STEP;
+    Screen { camera, css_size }.push_arrow_between(&mut vertices, guide.strand, center, center, ahead, 0.0);
+    vertices
+}
+
+pub fn lace_vertices(motion: &Motion, step: usize, progress: f32, camera: &Camera, css_size: [f32; 2]) -> Vec<f32> {
     let mut vertices = Vec::new();
     if progress > HIDDEN_AFTER_PROGRESS {
         return vertices;

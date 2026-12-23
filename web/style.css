@@ -29,19 +29,20 @@ main {
 
 #knots {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
-  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
 }
 
 #knots button {
   min-height: 44px;
   border-color: var(--line);
   color: #6b655c;
-  font-size: 15px;
+  font-size: clamp(13px, 3.7vw, 15px);
+  white-space: nowrap;
 }
 
 #knots button[aria-pressed="true"] {
